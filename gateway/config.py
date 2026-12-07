@@ -1,7 +1,9 @@
 """Configuration: TOML file -> validated, immutable dataclasses."""
 from __future__ import annotations
 
+import datetime
 import os
+import re
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
@@ -57,11 +59,51 @@ class DebugCfg:
 
 
 @dataclass(frozen=True)
+class UpdatesCfg:
+    check: bool = True  # look for a newer version on GitHub (every few hours)
+    auto_install: bool = False  # install by itself, but only inside the window below
+    window_start: str = "03:00"  # local time, HH:MM
+    window_end: str = "05:00"
+
+
+@dataclass(frozen=True)
 class Config:
     server: ServerCfg
     audio: AudioCfg
     lines: tuple[LineCfg, ...]
     debug: DebugCfg = DebugCfg()
+    updates: UpdatesCfg = UpdatesCfg()
+
+
+_CLOCK = re.compile(r"([01]\d|2[0-3]):([0-5]\d)")
+
+
+def _minutes(clock: str) -> int:
+    m = _CLOCK.fullmatch(clock)
+    return int(m.group(1)) * 60 + int(m.group(2))
+
+
+def in_window(now: datetime.time, start: str, end: str) -> bool:
+    """Is `now` in [start, end)? The window may cross midnight; start == end is an empty window (never)."""
+    a, b, n = _minutes(start), _minutes(end), now.hour * 60 + now.minute
+    if a == b:
+        return False
+    return a <= n < b if a < b else n >= a or n < b
+
+
+def _updates(raw: Mapping) -> UpdatesCfg:
+    out: dict = {}
+    for key in ("check", "auto_install"):
+        value = raw.get(key, getattr(UpdatesCfg, key))
+        if not isinstance(value, bool):
+            raise ConfigError(f"[updates] {key} must be true or false")
+        out[key] = value
+    for key in ("window_start", "window_end"):
+        value = raw.get(key, getattr(UpdatesCfg, key))
+        if not isinstance(value, str) or not _CLOCK.fullmatch(value):
+            raise ConfigError(f"[updates] {key} must be a time like \"03:00\" (HH:MM, 24 hours)")
+        out[key] = value
+    return UpdatesCfg(**out)
 
 
 def _channels(value, field: str, line: str) -> tuple[int, ...]:
@@ -210,7 +252,7 @@ def parse_config(data: Mapping, env: Mapping[str, str] | None = None,
     dbg = data.get("debug") or {}
     debug = DebugCfg(str(dbg["record_dir"]) if dbg.get("record_dir") else None,
                      float(dbg.get("record_seconds", 90.0)))
-    return Config(ServerCfg(url, tuple(ice)), AudioCfg(backend, playout), tuple(lines), debug)
+    return Config(ServerCfg(url, tuple(ice)), AudioCfg(backend, playout), tuple(lines), debug, _updates(data.get("updates") or {}))
 
 
 def load_config(path: str | Path, env: Mapping[str, str] | None = None,
