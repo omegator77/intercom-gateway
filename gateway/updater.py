@@ -9,6 +9,7 @@ import asyncio
 import logging
 import subprocess
 import threading
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import Callable
@@ -23,6 +24,21 @@ log = logging.getLogger("gateway.updater")
 DETACHED_PROCESS = 0x00000008
 CREATE_NEW_PROCESS_GROUP = 0x00000200
 SILENT = ("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART")
+# Left in the state folder just before the installer starts. The window the installer opens again does not start the
+# gateway by itself, so it looks for this note: found, it starts the gateway - an update must not leave it switched off.
+RESUME_MARKER = "resume-after-update"
+RESUME_MAX_AGE_S = 3600.0
+
+
+def take_resume_marker(home: Path) -> bool:
+    """True once, if an update was started in the last hour from this state folder; the note is removed either way."""
+    path = home / RESUME_MARKER
+    try:
+        fresh = time.time() - path.stat().st_mtime < RESUME_MAX_AGE_S
+        path.unlink()
+        return fresh
+    except OSError:
+        return False
 
 
 def start_installer(path: Path) -> None:
@@ -38,6 +54,7 @@ class UpdateService:
         self.cfg = cfg
         self.current = current_version
         self.product = product
+        self.home = home
         self.dir = home / "updates"
         self._launch = launch or start_installer
         self._now = now
@@ -105,10 +122,17 @@ class UpdateService:
             if not self._path.is_file():
                 self._state, self._error = "error", "Die geladene Installationsdatei ist nicht mehr da."
                 return False
+            marker = self.home / RESUME_MARKER
             try:
+                self.home.mkdir(parents=True, exist_ok=True)
+                marker.write_text("update", encoding="ascii")
                 self._launch(self._path)
             except OSError as e:
                 log.warning("could not start the installer: %s", e)
+                try:
+                    marker.unlink()
+                except OSError:
+                    pass
                 self._state, self._error = "error", f"Der Installer konnte nicht gestartet werden: {e}"
                 return False
             self._launched = True

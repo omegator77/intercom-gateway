@@ -2,6 +2,8 @@
 import asyncio
 import base64
 import hashlib
+import os
+import time
 from datetime import datetime
 
 import httpx
@@ -10,7 +12,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from gateway.config import UpdatesCfg
-from gateway.updater import UpdateService
+from gateway.updater import RESUME_MARKER, UpdateService, take_resume_marker
 
 INSTALLER = b"MZ" + b"gateway-installer" * 200
 BASE = "/omegator77/intercom-gateway/releases/download/gateway-v0.4.1/"
@@ -184,3 +186,34 @@ def test_old_installers_are_cleaned_up_when_the_service_starts(tmp_path):
     svc, _ = service(tmp_path, Github(key), public, UpdatesCfg(check=False))
     asyncio.run(asyncio.wait_for(svc.run(lambda: None), 2))
     assert not list((tmp_path / "updates").glob("*"))
+
+
+# ---------------------------------------------------------------- the gateway comes back after an update
+
+def test_the_installer_is_started_only_after_a_note_to_start_the_gateway_again_has_been_left(tmp_path):
+    key, public = keypair()
+    seen = []
+    svc, _ = service(tmp_path, Github(key), public, launch=lambda path: seen.append((tmp_path / RESUME_MARKER).exists()))
+    svc.check_now()
+    assert svc.install() is True and seen == [True]
+
+
+def test_no_note_is_left_when_the_installer_could_not_be_started(tmp_path):
+    key, public = keypair()
+
+    def broken(path):
+        raise OSError("blocked")
+
+    svc, _ = service(tmp_path, Github(key), public, launch=broken)
+    svc.check_now()
+    assert svc.install() is False and not (tmp_path / RESUME_MARKER).exists()
+
+
+def test_the_note_is_read_once_and_a_stale_one_is_ignored(tmp_path):
+    assert take_resume_marker(tmp_path) is False
+    (tmp_path / RESUME_MARKER).write_text("x")
+    assert take_resume_marker(tmp_path) is True and take_resume_marker(tmp_path) is False
+    (tmp_path / RESUME_MARKER).write_text("x")
+    old = time.time() - 2 * 3600
+    os.utime(tmp_path / RESUME_MARKER, (old, old))
+    assert take_resume_marker(tmp_path) is False and not (tmp_path / RESUME_MARKER).exists()

@@ -10,7 +10,16 @@ from PySide6.QtWidgets import QApplication
 
 from .. import __version__
 from ..paths import default_config, state_dir
+from ..updater import take_resume_marker
 from .window import MainWindow
+
+
+def resume_after_update(win, home: Path) -> bool:
+    """The installer of an update opens this window again; the gateway it replaced was running, so start it again."""
+    if not take_resume_marker(home):
+        return False
+    win.start_gateway()
+    return True
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -28,6 +37,8 @@ def main(argv: list[str] | None = None) -> int:
     win.show()
     if not config.exists():
         QTimer.singleShot(0, win.open_settings)  # first start: nothing to show yet, go straight to setup
+    else:
+        QTimer.singleShot(0, lambda: resume_after_update(win, home))
     return app.exec()
 
 

@@ -11,8 +11,8 @@ from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPalette
 from PySide6.QtWidgets import (QFrame, QGridLayout, QHBoxLayout, QLabel, QMessageBox, QPlainTextEdit, QPushButton,
                                QScrollArea, QSizePolicy, QToolButton, QVBoxLayout, QWidget, QMainWindow)
 
-from .. import launcher, tomlio
-from ..control import ControlError, fetch_status, read_control
+from .. import __version__, launcher, tomlio
+from ..control import ControlError, fetch_status, read_control, request_update_install
 from ..paths import default_config, default_log
 from .settings import SettingsDialog
 from .style import muted
@@ -201,6 +201,55 @@ class LineCard(QFrame):
         self.out_dev.setText(out_dev or "—")
 
 
+class UpdateBar(QFrame):
+    """A strip below the headline that says what the gateway found: a new version loading, ready to install, or a problem."""
+    install_clicked = Signal()
+
+    def __init__(self) -> None:
+        super().__init__()
+        row = QHBoxLayout(self)
+        row.setContentsMargins(10, 6, 10, 6)
+        self.text = QLabel()
+        self.text.setWordWrap(True)
+        self.btn_install = QPushButton("Jetzt installieren")
+        self.btn_later = QPushButton("Später")
+        for b in (self.btn_install, self.btn_later):
+            b.setFocusPolicy(Qt.NoFocus)
+        row.addWidget(self.text, 1)
+        row.addWidget(self.btn_install)
+        row.addWidget(self.btn_later)
+        self.btn_install.clicked.connect(self.install_clicked)
+        self.btn_later.clicked.connect(self._later)
+        self._dismissed: tuple | None = None
+        self.hide()
+
+    def _later(self) -> None:
+        self._dismissed = self._key
+        self.hide()
+
+    def show_state(self, update: dict | None, installed: str) -> None:
+        state = (update or {}).get("state", "none")
+        version = (update or {}).get("version") or ""
+        self._key = (state, version)
+        if state == "none" or self._key == self._dismissed:
+            self.hide()
+            return
+        error = state == "error"
+        self.setStyleSheet("UpdateBar { background:%s; border:1px solid %s; border-radius:6px; }"
+                           % (("#fbe9e5", "#e3a89b") if error else ("#e7f3ee", "#9bc9b6")))
+        if error:
+            self.text.setText("<b>Update:</b> " + html.escape(update.get("error") or "Unbekannter Fehler"))
+        elif state == "ready":
+            self.text.setText(f"<b>Neue Version {html.escape(version)}</b> ist geladen (installiert: {html.escape(installed)}). "
+                              "Beim Installieren werden die Leitungen für etwa eine halbe Minute getrennt.")
+        else:
+            self.text.setText(f"Neue Version {html.escape(version)} ist verfügbar und wird geladen …")
+        self.text.setToolTip(update.get("notes") or "")
+        self.btn_install.setVisible(not error)
+        self.btn_install.setEnabled(state == "ready")
+        self.show()
+
+
 class Poller(QThread):
     """Asks the gateway for its status a few times per second; emits None when it is not running."""
     status = Signal(object)
@@ -280,6 +329,10 @@ class MainWindow(QMainWindow):
         self.banner.setVisible(False)
         self.banner.setStyleSheet("background:#fbe9e5; color:#7a2515; border-radius:4px; padding:8px 10px;")
         root.addWidget(self.banner)
+
+        self.update_bar = UpdateBar()
+        self.update_bar.install_clicked.connect(self.install_update)
+        root.addWidget(self.update_bar)
 
         self.list_host = QWidget()
         self.list_layout = QVBoxLayout(self.list_host)
@@ -380,6 +433,7 @@ class MainWindow(QMainWindow):
         err = self._action_error or self._config_error
         self.banner.setText(err)
         self.banner.setVisible(bool(err))
+        self.update_bar.show_state((data or {}).get("update"), (data or {}).get("version") or __version__)
         self.btn_start.setEnabled(not self._busy and not self._running and bool(self._config_lines))
         self.btn_stop.setEnabled(not self._busy and self._running)
         self.btn_settings.setEnabled(not self._busy)
@@ -416,6 +470,21 @@ class MainWindow(QMainWindow):
         self._busy = False
         self._action_error = error
         self._render()
+
+    def install_update(self) -> None:
+        update = (self._last_status or {}).get("update") or {}
+        lines = len(self._last_status["lines"]) if self._last_status else 0
+        answer = QMessageBox.question(
+            self, "Update installieren",
+            f"Version {update.get('version', '')} installieren?\n\nDabei werden alle {lines} Leitungen für etwa eine "
+            "halbe Minute getrennt. Danach startet das Gateway von selbst wieder.")
+        if answer == QMessageBox.Yes:
+            self._run_action("Update wird installiert …", self._do_install_update)
+
+    def _do_install_update(self) -> None:
+        info = read_control(self.home)
+        if not info or not request_update_install(info):
+            raise RuntimeError("Es ist kein Update bereit.")
 
     def start_gateway(self) -> None:
         self._run_action("Gateway wird gestartet …", lambda: launcher.start(self.config_path, self.home))
