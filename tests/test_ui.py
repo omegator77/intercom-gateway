@@ -189,3 +189,43 @@ def test_line_card_shows_who_else_is_on_the_line_only_while_connected(app):
     assert card.people.isHidden()
     card.show_status({**base, "participants": []})
     assert "niemand" in card.people.text() and not card.people.isHidden()
+
+
+# ---------------------------------------------------------------- line dialog: size and folding
+
+def test_line_dialog_keeps_its_buttons_reachable_on_a_small_screen(app):
+    from PySide6.QtWidgets import QDialogButtonBox, QScrollArea
+
+    d = _dialog(dict(BASE_LINE))
+    scroll = d.findChild(QScrollArea)
+    buttons = d.findChild(QDialogButtonBox)
+    assert scroll is not None and buttons is not None
+    assert not scroll.isAncestorOf(buttons)  # the buttons stay put while the rest scrolls
+    avail = (d.screen() or app.primaryScreen()).availableGeometry().height()
+    assert d.height() <= int(avail * 0.85) + 1
+
+
+def test_input_and_output_fold_and_say_what_they_hold_when_folded(app):
+    d = _dialog({**BASE_LINE, "output_device": "DVS Transmit 1-2", "output_channels": [0, 1]})
+    assert d.sec_in.is_expanded() and d.sec_out.is_expanded()
+    assert d.sec_in.summary.isHidden()  # the summary only shows while folded
+
+    d.sec_in.set_expanded(False)
+    d.sec_out.set_expanded(False)
+    assert d.sec_in.content.isHidden() and d.sec_out.content.isHidden()
+    assert "DVS Receive 1-2" in d.sec_in.summary.text()
+    assert "1" in d.sec_in.summary.text()
+    assert "DVS Transmit 1-2" in d.sec_out.summary.text() and "1, 2" in d.sec_out.summary.text()
+    # folded sections are still part of the line: nothing is lost on save
+    d._accept()
+    assert d.result_line["input_device"] == "DVS Receive 1-2"
+    assert d.result_line["output_device"] == "DVS Transmit 1-2"
+
+
+def test_rarely_used_settings_are_folded_unless_the_line_uses_them(app):
+    plain = _dialog(dict(BASE_LINE))
+    assert not plain.adv_in.is_expanded() and not plain.adv_out.is_expanded()
+
+    used = _dialog({**BASE_LINE, "stereo": True, "input_channels": [0, 1], "stereo_output": True,
+                    "output_channels": [0, 1], "output_device": "DVS Transmit 1-2", "out_gain_db": 3.0})
+    assert used.adv_in.is_expanded() and used.adv_out.is_expanded()  # never hide what is switched on

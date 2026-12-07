@@ -10,14 +10,16 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout,
-                               QGroupBox, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox,
-                               QPushButton, QSpinBox, QVBoxLayout, QWidget)
+from PySide6.QtGui import QGuiApplication
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout, QFrame,
+                               QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox,
+                               QPushButton, QScrollArea, QSpinBox, QVBoxLayout, QWidget)
 
 from .. import credentials, tomlio
 from ..auth import LoginError
 from ..lines import AvailableLine, LinesError, fetch_available_lines
 from . import devices
+from .collapsible import CollapsibleBox
 from .style import muted
 
 LINE_URL = re.compile(r"/production(?:-calls)?/production/(\d+)/line/(\d+)")
@@ -137,8 +139,7 @@ class LineDialog(QDialog):
         form.addRow(self.manual)
 
         self.synthetic = backend == "synthetic"
-        box_in = QGroupBox("Eingang — Audio aus dem Dante-Netz in die Leitung")
-        f_in = QFormLayout(box_in)
+        # Device and channels are what every line needs; the rest hides under "Erweitert" unless the line uses it.
         self.in_dev = DeviceCombo(inputs, line.get("input_device"))
         self.in_ch = QLineEdit(channels_text(line.get("input_channels"), "1"))
         self.in_ch.setToolTip("Mehrere Kanäle werden zu Mono gemischt — außer bei „Stereo senden“")
@@ -156,18 +157,27 @@ class LineDialog(QDialog):
         self.opus_kbps.setSuffix(" kbit/s")
         self.opus_kbps.setValue(int(line.get("opus_bitrate_kbps", 96)))
         self.opus_kbps.setToolTip("Mehr = besserer Klang. 96 ist die bisherige Einstellung; für Programmton z. B. 128")
-        f_in.addRow("Gerät", self.in_dev)
-        f_in.addRow("Kanäle", self.in_ch)
-        f_in.addRow("", self.stereo)
-        f_in.addRow("Verstärkung", self.in_gain)
-        f_in.addRow("Klang optimiert für", self.opus_mode)
-        f_in.addRow("Datenrate", self.opus_kbps)
         self.limiter = QCheckBox("Weicher Begrenzer (statt hartem Übersteuern, gilt für Ein- und Ausgang)")
         self.limiter.setChecked(bool(line.get("limiter", True)))
-        f_in.addRow("", self.limiter)
 
-        box_out = QGroupBox("Ausgang — Audio der Leitung ins Dante-Netz")
-        f_out = QFormLayout(box_out)
+        adv_in_form = QFormLayout()
+        adv_in_form.setContentsMargins(0, 0, 0, 0)
+        adv_in_form.addRow("", self.stereo)
+        adv_in_form.addRow("Verstärkung", self.in_gain)
+        adv_in_form.addRow("Klang optimiert für", self.opus_mode)
+        adv_in_form.addRow("Datenrate", self.opus_kbps)
+        adv_in_form.addRow("", self.limiter)
+        adv_in_used = (self.stereo.isChecked() or self.in_gain.value() != 0 or not self.limiter.isChecked()
+                       or self.opus_mode.currentData() != "voip" or self.opus_kbps.value() != 96)
+        self.adv_in = CollapsibleBox("Erweitert", _wrap(adv_in_form), expanded=adv_in_used)
+        f_in = QFormLayout()
+        f_in.setContentsMargins(0, 0, 0, 0)
+        f_in.addRow("Gerät", self.in_dev)
+        f_in.addRow("Kanäle", self.in_ch)
+        in_body = _wrap(f_in)
+        in_body.layout().addWidget(self.adv_in)
+        self.sec_in = CollapsibleBox("Eingang — Audio aus dem Dante-Netz in die Leitung", in_body)
+
         self.out_dev = DeviceCombo(outputs, line.get("output_device"))
         self.out_ch = QLineEdit(channels_text(line.get("output_channels"), "1, 2"))
         self.out_ch.setToolTip("Die Leitung wird auf alle genannten Kanäle gelegt — Mono, außer bei „Stereo ausgeben“")
@@ -182,12 +192,31 @@ class LineDialog(QDialog):
         self.playout.setValue(int(line.get("playout_ms") or 0))
         self.playout.setToolTip("Größerer Puffer = stabiler bei schwankendem Netz, aber mehr Verzögerung. "
                                 "Programm-Leitung z. B. 120 ms, Kommando-Leitung 40–60 ms.")
+        adv_out_form = QFormLayout()
+        adv_out_form.setContentsMargins(0, 0, 0, 0)
+        adv_out_form.addRow("", self.stereo_out)
+        adv_out_form.addRow("Verstärkung", self.out_gain)
+        adv_out_form.addRow("Puffer", self.playout)
+        adv_out_used = self.stereo_out.isChecked() or self.out_gain.value() != 0 or self.playout.value() != 0
+        self.adv_out = CollapsibleBox("Erweitert", _wrap(adv_out_form), expanded=adv_out_used)
+        f_out = QFormLayout()
+        f_out.setContentsMargins(0, 0, 0, 0)
         f_out.addRow("Gerät", self.out_dev)
         f_out.addRow("Kanäle", self.out_ch)
-        f_out.addRow("", self.stereo_out)
-        f_out.addRow("Verstärkung", self.out_gain)
-        f_out.addRow("Puffer", self.playout)
-        self._boxes = (box_in, box_out)  # not in the layout in test mode: without this reference Qt deletes them
+        out_body = _wrap(f_out)
+        out_body.layout().addWidget(self.adv_out)
+        self.sec_out = CollapsibleBox("Ausgang — Audio der Leitung ins Dante-Netz", out_body)
+        self._boxes = (self.sec_in, self.sec_out)  # not in the layout in test mode: without this reference Qt deletes them
+
+        # folded, a section says what it holds
+        for combo, chans, box, fallback in ((self.in_dev, self.in_ch, self.sec_in, "1"),
+                                             (self.out_dev, self.out_ch, self.sec_out, "1, 2")):
+            def refresh(*_, combo=combo, chans=chans, box=box, fallback=fallback) -> None:
+                box.set_summary(f"{combo.value() or 'kein Gerät'}  ·  Kanäle {chans.text().strip() or fallback}")
+
+            combo.currentTextChanged.connect(refresh)
+            chans.textChanged.connect(refresh)
+            refresh()
 
         self.tone = None
         extra = QVBoxLayout()
@@ -210,20 +239,35 @@ class LineDialog(QDialog):
         buttons.accepted.connect(self._accept)
         buttons.rejected.connect(self.reject)
 
-        lay = QVBoxLayout(self)
-        lay.setSpacing(10)
-        lay.addLayout(form)
+        # The content scrolls, the buttons do not: on a small screen the dialog must never push them off the bottom.
+        content = QWidget()
+        cl = QVBoxLayout(content)
+        cl.setContentsMargins(0, 0, 6, 0)
+        cl.setSpacing(10)
+        cl.addLayout(form)
         if not self.synthetic:
-            lay.addWidget(box_in)
-            lay.addWidget(box_out)
+            cl.addWidget(self.sec_in)
+            cl.addWidget(self.sec_out)
         else:
             hint = QLabel("Testmodus: keine Soundkarte, die Leitung sendet einen Testton.")
             muted(hint)
-            lay.addWidget(hint)
-            lay.addLayout(extra)
+            cl.addWidget(hint)
+            cl.addLayout(extra)
+        cl.addStretch(1)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setWidget(content)
+        lay = QVBoxLayout(self)
+        lay.setSpacing(10)
+        lay.addWidget(scroll, 1)
         lay.addWidget(self.error)
         lay.addWidget(buttons)
         self.setMinimumWidth(560)
+        geo = (self.screen() or QGuiApplication.primaryScreen()).availableGeometry()
+        want_h = content.sizeHint().height() + 110  # the error line, the buttons and the margins
+        want_w = content.sizeHint().width() + 40  # and room for the scroll bar
+        self.resize(max(self.minimumWidth(), min(want_w, int(geo.width() * 0.9))), min(want_h, int(geo.height() * 0.85)))
 
     def _from_link(self, text: str) -> None:
         m = LINE_URL.search(text)
@@ -378,6 +422,15 @@ class LineDialog(QDialog):
         return line
 
 
+def _wrap(form: QFormLayout) -> QWidget:
+    """A plain widget holding `form`, so the rows can fold as one piece."""
+    w = QWidget()
+    box = QVBoxLayout(w)
+    box.setContentsMargins(0, 0, 0, 0)
+    box.addLayout(form)
+    return w
+
+
 def _gain_spin(value) -> QDoubleSpinBox:
     s = QDoubleSpinBox()
     s.setRange(-40, 40)
@@ -455,7 +508,8 @@ class SettingsDialog(QDialog):
         lay.addWidget(self.note)
         lay.addWidget(self.error)
         lay.addWidget(buttons)
-        self.resize(620, 480)
+        avail = (self.screen() or QGuiApplication.primaryScreen()).availableGeometry().height()
+        self.resize(620, min(480, int(avail * 0.85)))
         self._fill_list()
 
     def _fill_list(self, select: int = 0) -> None:
