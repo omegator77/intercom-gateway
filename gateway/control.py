@@ -27,10 +27,12 @@ MAX_REQUEST_BYTES = 8192
 
 
 class ControlServer:
-    def __init__(self, home: Path, status: Callable[[], dict], stop: Callable[[], None], config_path: str = ""):
+    def __init__(self, home: Path, status: Callable[[], dict], stop: Callable[[], None], config_path: str = "",
+                 install_update: Callable[[], bool] | None = None):
         self._home = home
         self._status = status
         self._stop = stop
+        self._install_update = install_update  # True = the installer was started; False = no update is ready
         self._config_path = config_path
         self._token = secrets.token_hex(16)
         self._server: asyncio.AbstractServer | None = None
@@ -80,6 +82,8 @@ class ControlServer:
             elif method == "POST" and path == "/stop":
                 code, body = 202, {"stopping": True}
                 asyncio.get_running_loop().call_soon(self._stop)
+            elif method == "POST" and path == "/update/install" and self._install_update:
+                code, body = (202, {"installing": True}) if self._install_update() else (409, {"error": "no update ready"})
             else:
                 code, body = 404, {"error": "not found"}
         except Exception as e:  # malformed/slow clients must not affect the gateway
@@ -127,6 +131,17 @@ def fetch_status(info: dict, timeout: float = 2.0) -> dict:
 
 def request_stop(info: dict, timeout: float = 3.0) -> None:
     _call(info, "POST", "/stop", timeout)
+
+
+def request_update_install(info: dict, timeout: float = 5.0) -> bool:
+    """Ask the running gateway to install the update it has ready. False if there is none."""
+    try:
+        _call(info, "POST", "/update/install", timeout)
+        return True
+    except ControlError as e:
+        if "409" in str(e):
+            return False
+        raise
 
 
 def find_running(home: Path) -> dict | None:
