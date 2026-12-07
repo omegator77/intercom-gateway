@@ -258,6 +258,34 @@ In den Einstellungen der Oberfläche trägt man pro Leitung Benutzer und Passwor
 Productions, in denen sie Mitglied sind, Super-Admins alle. Der Name der Leitung wird übernommen und kann
 überschrieben werden. Unter „Manuell eintragen“ lassen sich Link oder Nummern weiterhin von Hand angeben.
 
+### Updates des Gateways
+
+Der Gateway-Dienst (nicht das Fenster) sucht eine Minute nach dem Start und danach alle sechs Stunden auf GitHub nach einer
+neueren Version (Tag `gateway-v<Version>`) und lädt sie samt Prüfung (Ed25519-Signatur und Prüfsumme, wie beim Client,
+derselbe Release-Schlüssel). Das Fenster zeigt dann einen Streifen mit **Jetzt installieren**; dabei werden die Leitungen für
+etwa eine halbe Minute getrennt und das Gateway startet danach von selbst wieder.
+
+**Automatisch installieren** ist standardmäßig **aus**. Eingeschaltet (Einstellungen → *Wartung*) installiert das Gateway nur
+innerhalb eines Zeitfensters (Standard 03:00–05:00 Ortszeit, auch über Mitternacht möglich). Die Suche selbst lässt sich dort
+ebenfalls abschalten; dann fragt das Gateway nie bei GitHub nach.
+
+```toml
+[updates]
+check = true            # nach Updates suchen (Standard: an)
+auto_install = false    # von selbst installieren (Standard: aus)
+window_start = "03:00"  # Zeitfenster für die automatische Installation
+window_end = "05:00"
+```
+
+Standardwerte schreibt die Oberfläche nicht in die Datei. Änderungen gelten ab dem nächsten Start des Gateways.
+
+**Eine Version veröffentlichen:** `.\build.ps1` baut den Installer und, wenn der Schlüssel unter
+`%USERPROFILE%\.intercom-release\client-signing.key` liegt, `SHA256SUMS.txt` und `SHA256SUMS.txt.sig` daneben. Auf GitHub:
+*Releases → Draft a new release*, Tag `gateway-v<Version>`, die drei Dateien anhängen, veröffentlichen. Direkt vor dem Hochladen
+bauen bzw. `python dev\release_client.py sign …` laufen lassen, weil im Ordner nur die Prüfsumme des zuletzt signierten
+Installers liegt (Client und Gateway teilen sich den Ordner). **Die erste Version mit Updater (0.4.0) muss auf vorhandenen
+Gateways einmal von Hand installiert werden.**
+
 ## Betrieb
 
 ```powershell

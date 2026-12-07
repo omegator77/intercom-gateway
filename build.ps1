@@ -49,3 +49,12 @@ if (-not $iscc) {
 }
 Run "Inno Setup" { & $iscc "/DAppVersion=$version" packaging\installer.iss }
 Write-Host "Installer: dist\installer\intercom-gateway-$version-setup.exe" -ForegroundColor Green
+
+# Release files for the update check (checksum + signature), when the signing key is there. The same key signs the
+# client; sign right before uploading, because SHA256SUMS.txt in dist\installer holds only the installer signed last.
+$key = "$env:USERPROFILE\.intercom-release\client-signing.key"
+if (Test-Path $key) {
+    Run "sign the release (SHA256SUMS.txt, .sig)" { & $py dev\release_client.py sign "dist\installer\intercom-gateway-$version-setup.exe" --key $key }
+} else {
+    Write-Warning "No signing key at $key - no release files made (python dev\release_client.py keygen --out $key)."
+}
