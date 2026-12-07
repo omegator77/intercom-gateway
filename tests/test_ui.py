@@ -312,20 +312,37 @@ def test_nothing_ready_when_installing_is_shown_as_a_message_not_a_crash(app, tm
         win.close()
 
 
-def settings_dialog(tmp_path, monkeypatch, extra=None):
+@pytest.fixture
+def settings_dialog(app, monkeypatch):
+    """Makes SettingsDialogs on config files and deletes them again: dialogs that are left to the interpreter's exit
+    sometimes crash Qt's shutdown."""
+    from PySide6.QtCore import QEvent
     from gateway.ui import settings as settings_module
     monkeypatch.setattr(settings_module.devices, "list_devices", lambda: ([], []))
-    cfg = tmp_path / "gateway.toml"
-    write_cfg(cfg)
-    if extra:
-        raw = tomlio.load_raw(cfg)
-        raw.update(extra)
-        tomlio.save(cfg, raw)
-    return settings_module.SettingsDialog(cfg), cfg
+    made = []
+
+    def make(folder, extra=None):
+        folder.mkdir(parents=True, exist_ok=True)
+        cfg = folder / "gateway.toml"
+        if not cfg.exists():
+            write_cfg(cfg)
+        if extra:
+            raw = tomlio.load_raw(cfg)
+            raw.update(extra)
+            tomlio.save(cfg, raw)
+        dlg = settings_module.SettingsDialog(cfg)
+        made.append(dlg)
+        return dlg, cfg
+
+    yield make
+    for dlg in made:
+        dlg.close()
+        dlg.deleteLater()
+    QApplication.sendPostedEvents(None, QEvent.DeferredDelete)
 
 
-def test_the_maintenance_section_has_the_defaults_and_saving_them_writes_nothing(app, tmp_path, monkeypatch):
-    dlg, cfg = settings_dialog(tmp_path, monkeypatch, {"updates": {"check": True}})
+def test_the_maintenance_section_has_the_defaults_and_saving_them_writes_nothing(settings_dialog, tmp_path):
+    dlg, cfg = settings_dialog(tmp_path, {"updates": {"check": True}})
     assert dlg.upd_check.isChecked() and not dlg.upd_auto.isChecked()
     assert (dlg.upd_from.time().toString("HH:mm"), dlg.upd_to.time().toString("HH:mm")) == ("03:00", "05:00")
     assert not dlg.upd_from.isEnabled()  # only meaningful with automatic installation
@@ -334,22 +351,20 @@ def test_the_maintenance_section_has_the_defaults_and_saving_them_writes_nothing
     assert "updates" not in tomlio.load_raw(cfg)
 
 
-def test_changed_maintenance_settings_are_saved_and_open_the_section(app, tmp_path, monkeypatch):
+def test_changed_maintenance_settings_are_saved_and_open_the_section(settings_dialog, tmp_path):
     from PySide6.QtCore import QTime
-    dlg, cfg = settings_dialog(tmp_path, monkeypatch)
+    dlg, cfg = settings_dialog(tmp_path / "a")
     dlg.upd_auto.setChecked(True)
     assert dlg.upd_from.isEnabled()
     dlg.upd_from.setTime(QTime(22, 0))
     dlg.upd_to.setTime(QTime(2, 0))
     dlg._save()
     assert tomlio.load_raw(cfg)["updates"] == {"auto_install": True, "window_start": "22:00", "window_end": "02:00"}
-    (tmp_path / "b").mkdir()
-    dlg2, cfg2 = settings_dialog(tmp_path / "b", monkeypatch)
+    dlg2, cfg2 = settings_dialog(tmp_path / "b")
     dlg2.upd_check.setChecked(False)
     dlg2._save()
     assert tomlio.load_raw(cfg2)["updates"] == {"check": False}
-    from gateway.ui.settings import SettingsDialog
-    reopened = SettingsDialog(cfg)
+    reopened, _ = settings_dialog(tmp_path / "a")  # same folder: the saved file is read again
     assert reopened.upd_auto.isChecked() and reopened.updates_box.is_expanded()
 
 
