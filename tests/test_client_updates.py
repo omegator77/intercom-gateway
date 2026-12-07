@@ -10,6 +10,7 @@ import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
+from gateway import update_core
 from intercom_client import updates
 from intercom_client.updates import UpdateError, UpdateInfo
 
@@ -186,7 +187,7 @@ def test_a_checksum_file_without_the_installer_and_oversized_files_are_refused(t
     client, _ = serving([], signed_files("client-v0.1.5", key, name="another-file.exe"))
     with pytest.raises(UpdateError, match="steht .* nicht"):
         updates.download_update(info_for(), public_key=public, client=client, dest_dir=tmp_path / "x")
-    monkeypatch.setattr(updates, "MAX_INSTALLER_BYTES", 1000)
+    monkeypatch.setattr(update_core, "MAX_INSTALLER_BYTES", 1000)
     client, _ = serving([], signed_files("client-v0.1.5", key))
     with pytest.raises(UpdateError, match="größer als erlaubt"):
         updates.download_update(info_for(), public_key=public, client=client, dest_dir=tmp_path / "y")
