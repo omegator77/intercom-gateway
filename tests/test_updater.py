@@ -217,3 +217,14 @@ def test_the_note_is_read_once_and_a_stale_one_is_ignored(tmp_path):
     old = time.time() - 2 * 3600
     os.utime(tmp_path / RESUME_MARKER, (old, old))
     assert take_resume_marker(tmp_path) is False and not (tmp_path / RESUME_MARKER).exists()
+
+
+def test_the_silent_installer_is_told_to_close_the_running_gateway_windows_itself(monkeypatch, tmp_path):
+    """Without these flags a /VERYSILENT installer gives up ("some applications could not be shut down") while the
+    window or the headless gateway still runs - the update would be rolled back every time."""
+    from gateway import updater
+    started = []
+    monkeypatch.setattr(updater.subprocess, "Popen", lambda args, **kw: started.append(args))
+    updater.start_installer(tmp_path / "setup.exe")
+    args = started[0][1:]
+    assert {"/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS", "/FORCECLOSEAPPLICATIONS"} <= set(args)

@@ -23,7 +23,9 @@ log = logging.getLogger("gateway.updater")
 
 DETACHED_PROCESS = 0x00000008
 CREATE_NEW_PROCESS_GROUP = 0x00000200
-SILENT = ("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART")
+# The two CLOSE flags matter: the open window and the headless gateway are the same exe the installer replaces, and a
+# silent installer without them gives up ("some applications could not be shut down") and rolls the update back.
+SILENT = ("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS", "/FORCECLOSEAPPLICATIONS")
 # Left in the state folder just before the installer starts. The window the installer opens again does not start the
 # gateway by itself, so it looks for this note: found, it starts the gateway - an update must not leave it switched off.
 RESUME_MARKER = "resume-after-update"
