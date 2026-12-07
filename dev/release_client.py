@@ -1,4 +1,4 @@
-"""Prepare a client release for the update check (see intercom_client/updates.py).
+"""Prepare a client or gateway release for the update check (see gateway/update_core.py).
 
     python dev/release_client.py keygen --out C:\\Users\\you\\.intercom-release\\client-signing.key
         Once: makes the signing key. The private key goes into that file (keep it safe and backed up, never in git);
@@ -7,7 +7,10 @@
     python dev/release_client.py sign dist\\installer\\intercom-client-0.1.2-setup.exe --key <that file>
         Writes SHA256SUMS.txt and SHA256SUMS.txt.sig next to the installer and says what to upload.
 
-On GitHub: Releases -> Draft a new release, tag `client-v0.1.2`, attach the three files, publish."""
+    python dev/release_client.py sign dist\\installer\\intercom-gateway-0.4.0-setup.exe --key <that file>
+        The same for the gateway (same key).
+
+On GitHub: Releases -> Draft a new release, tag `client-v0.1.2` (gateway: `gateway-v0.4.0`), attach the three files, publish."""
 from __future__ import annotations
 
 import argparse
@@ -47,9 +50,10 @@ def load_key(path: Path) -> Ed25519PrivateKey:
 
 
 def sign(installer: Path, key_file: Path) -> int:
-    m = re.fullmatch(r"intercom-client-(\d+(?:\.\d+){0,3})-setup\.exe", installer.name)
+    m = re.fullmatch(r"intercom-(client|gateway)-(\d+(?:\.\d+){0,3})-setup\.exe", installer.name)
     if not m or not installer.is_file():
-        print("expected an installer named intercom-client-<version>-setup.exe", file=sys.stderr)
+        print("expected an installer named intercom-client-<version>-setup.exe or intercom-gateway-<version>-setup.exe",
+              file=sys.stderr)
         return 1
     digest = hashlib.sha256()
     with installer.open("rb") as f:
@@ -62,7 +66,7 @@ def sign(installer: Path, key_file: Path) -> int:
     sums_path.write_bytes(sums)
     installer.with_name("SHA256SUMS.txt.sig").write_text(signature + "\n", encoding="ascii")
     print(f"signed {installer.name} (sha256 {digest.hexdigest()[:16]}…)\n"
-          f"upload to a GitHub release with the tag client-v{m.group(1)}:\n  {installer}\n  {sums_path}\n  {sums_path}.sig")
+          f"upload to a GitHub release with the tag {m.group(1)}-v{m.group(2)}:\n  {installer}\n  {sums_path}\n  {sums_path}.sig")
     return 0
 
 

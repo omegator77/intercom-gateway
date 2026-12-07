@@ -5,7 +5,8 @@ import urllib.request
 
 import pytest
 
-from gateway.control import ControlError, ControlServer, fetch_status, find_running, read_control, request_stop
+from gateway.control import (ControlError, ControlServer, fetch_status, find_running, read_control, request_stop,
+                             request_update_install)
 
 
 def run(coro):
@@ -93,3 +94,50 @@ def test_close_keeps_a_newer_instances_file(tmp_path):
 
     run(with_server(tmp_path, body))
     assert read_control(tmp_path)["token"] == "other"
+
+
+# ---------------------------------------------------------------- installing an update
+
+def with_updates(tmp_path, answer, body):
+    calls = []
+
+    async def main():
+        def install():
+            calls.append(1)
+            return answer
+
+        srv = ControlServer(tmp_path, lambda: {"lines": []}, lambda: None, "cfg.toml", install_update=install)
+        await srv.start()
+        try:
+            await body(srv, calls)
+        finally:
+            await srv.close()
+
+    run(main())
+
+
+def test_install_update_needs_the_token_and_reports_whether_anything_was_ready(tmp_path):
+    async def body(srv, calls):
+        info = read_control(tmp_path)
+        with pytest.raises(ControlError):
+            await asyncio.to_thread(request_update_install, dict(info, token="nope"))
+        assert calls == []
+        assert await asyncio.to_thread(request_update_install, info) is True and calls == [1]
+
+    with_updates(tmp_path, True, body)
+
+
+def test_install_update_answers_false_when_no_update_is_ready(tmp_path):
+    async def body(srv, calls):
+        assert await asyncio.to_thread(request_update_install, read_control(tmp_path)) is False
+        assert calls == [1]
+
+    with_updates(tmp_path, False, body)
+
+
+def test_a_gateway_without_update_support_answers_404_for_install_update(tmp_path):
+    async def body(srv, stopped):
+        with pytest.raises(ControlError):
+            await asyncio.to_thread(request_update_install, read_control(tmp_path))
+
+    run(with_server(tmp_path, body))

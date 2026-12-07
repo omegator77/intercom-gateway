@@ -9,11 +9,11 @@ import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QTime, Signal
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout, QFrame,
                                QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox,
-                               QPushButton, QScrollArea, QSpinBox, QVBoxLayout, QWidget)
+                               QPushButton, QScrollArea, QSpinBox, QTimeEdit, QVBoxLayout, QWidget)
 
 from .. import credentials, tomlio
 from ..auth import LoginError
@@ -488,6 +488,8 @@ class SettingsDialog(QDialog):
         row.addWidget(self.list, 1)
         row.addLayout(side)
 
+        self._build_maintenance()
+
         self.error = QLabel()
         self.error.setStyleSheet("color:#d0472f;")
         self.error.setWordWrap(True)
@@ -505,12 +507,70 @@ class SettingsDialog(QDialog):
         lay.addLayout(form)
         lay.addWidget(QLabel("Leitungen"))
         lay.addLayout(row, 1)
+        lay.addWidget(self.updates_box)
         lay.addWidget(self.note)
         lay.addWidget(self.error)
         lay.addWidget(buttons)
         avail = (self.screen() or QGuiApplication.primaryScreen()).availableGeometry().height()
         self.resize(620, min(480, int(avail * 0.85)))
         self._fill_list()
+
+    UPDATE_DEFAULTS = {"check": True, "auto_install": False, "window_start": "03:00", "window_end": "05:00"}
+
+    def _build_maintenance(self) -> None:
+        """Updates: look for them, and whether and when the gateway may install one by itself."""
+        raw = {**self.UPDATE_DEFAULTS, **(self.raw.get("updates") or {})}
+
+        def clock(text: str, default: str) -> QTime:
+            t = QTime.fromString(str(text), "HH:mm")
+            return t if t.isValid() else QTime.fromString(default, "HH:mm")
+
+        self.upd_check = QCheckBox("Automatisch nach Updates suchen")
+        self.upd_check.setChecked(bool(raw["check"]))
+        self.upd_auto = QCheckBox("Automatisch installieren, nur im Zeitfenster")
+        self.upd_auto.setChecked(bool(raw["auto_install"]))
+        self.upd_auto.setToolTip("Das Gateway installiert eine neue Version von selbst. Dabei werden die Leitungen für etwa "
+                                 "eine halbe Minute getrennt.")
+        self.upd_from = QTimeEdit(clock(raw["window_start"], "03:00"))
+        self.upd_to = QTimeEdit(clock(raw["window_end"], "05:00"))
+        for t in (self.upd_from, self.upd_to):
+            t.setDisplayFormat("HH:mm")
+        window = QHBoxLayout()
+        window.addWidget(QLabel("Zeitfenster von"))
+        window.addWidget(self.upd_from)
+        window.addWidget(QLabel("bis"))
+        window.addWidget(self.upd_to)
+        window.addStretch(1)
+        hint = QLabel("Ohne Häkchen installiert das Gateway nie von selbst; das Fenster bietet das Update dann an. "
+                      "Gilt ab dem nächsten Start des Gateways.")
+        muted(hint)
+        hint.setWordWrap(True)
+        body = QWidget()
+        col = QVBoxLayout(body)
+        col.setContentsMargins(0, 0, 0, 0)
+        for w in (self.upd_check, self.upd_auto):
+            col.addWidget(w)
+        col.addLayout(window)
+        col.addWidget(hint)
+        changed = raw != self.UPDATE_DEFAULTS
+        self.updates_box = CollapsibleBox("Wartung", body, expanded=changed)
+        self.upd_check.toggled.connect(self._sync_maintenance)
+        self.upd_auto.toggled.connect(self._sync_maintenance)
+        self._sync_maintenance()
+
+    def _sync_maintenance(self, *_) -> None:
+        self.upd_auto.setEnabled(self.upd_check.isChecked())
+        window = self.upd_check.isChecked() and self.upd_auto.isChecked()
+        self.upd_from.setEnabled(window)
+        self.upd_to.setEnabled(window)
+        self.updates_box.set_summary("Updates suchen: " + ("an" if self.upd_check.isChecked() else "aus")
+                                     + " · automatisch installieren: " + ("an" if window else "aus"))
+
+    def _maintenance_values(self) -> dict:
+        """Only what differs from the defaults, so that the file stays tidy."""
+        now = {"check": self.upd_check.isChecked(), "auto_install": self.upd_auto.isChecked(),
+               "window_start": self.upd_from.time().toString("HH:mm"), "window_end": self.upd_to.time().toString("HH:mm")}
+        return {k: v for k, v in now.items() if v != self.UPDATE_DEFAULTS[k]}
 
     def _fill_list(self, select: int = 0) -> None:
         self.list.clear()
@@ -600,6 +660,11 @@ class SettingsDialog(QDialog):
         self.raw["audio"]["backend"] = self.mode.currentData()
         self.raw["audio"]["playout_ms"] = self.playout.value()
         self.raw["line"] = [e.line for e in self._entries]
+        updates = self._maintenance_values()
+        if updates:
+            self.raw["updates"] = updates
+        else:
+            self.raw.pop("updates", None)
         try:
             tomlio.save(self.config_path, self.raw)
         except Exception as e:

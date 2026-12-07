@@ -229,3 +229,157 @@ def test_rarely_used_settings_are_folded_unless_the_line_uses_them(app):
     used = _dialog({**BASE_LINE, "stereo": True, "input_channels": [0, 1], "stereo_output": True,
                     "output_channels": [0, 1], "output_device": "DVS Transmit 1-2", "out_gain_db": 3.0})
     assert used.adv_in.is_expanded() and used.adv_out.is_expanded()  # never hide what is switched on
+
+
+# ---------------------------------------------------------------- updates
+
+def quiet_window(home):
+    """A window whose poller is stopped, so that only the status the test hands in is ever shown."""
+    win = MainWindow(home, home / "gateway.toml")
+    win.poller.shutdown()
+    return win
+
+
+def status_with(update, **extra):
+    return {"pid": 1, "version": "0.4.0", "started_at": time.time(), "server": "http://x", "lines": [], "update": update, **extra}
+
+
+def test_the_update_bar_follows_what_the_gateway_reports(app, tmp_path):
+    win = quiet_window(tmp_path)
+    try:
+        assert win.update_bar.isHidden()
+        win._on_status(status_with({"state": "none", "version": None, "notes": "", "error": ""}))
+        assert win.update_bar.isHidden()
+        win._on_status(status_with({"state": "downloading", "version": "0.4.1", "notes": "", "error": ""}))
+        assert not win.update_bar.isHidden() and not win.update_bar.btn_install.isEnabled()
+        assert "0.4.1" in win.update_bar.text.text()
+        win._on_status(status_with({"state": "ready", "version": "0.4.1", "notes": "Neu: X", "error": ""}))
+        assert not win.update_bar.isHidden() and win.update_bar.btn_install.isEnabled()
+        win.update_bar.btn_later.click()  # later: gone until something changes
+        assert win.update_bar.isHidden()
+        win._on_status(status_with({"state": "ready", "version": "0.4.1", "notes": "Neu: X", "error": ""}))
+        assert win.update_bar.isHidden()
+        win._on_status(status_with({"state": "error", "version": "0.4.1", "notes": "", "error": "Signatur falsch"}))
+        assert not win.update_bar.isHidden() and "Signatur falsch" in win.update_bar.text.text()
+        assert not win.update_bar.btn_install.isVisibleTo(win.update_bar)
+        win._on_status(None)  # gateway stopped: nothing to install into
+        assert win.update_bar.isHidden()
+    finally:
+        win.close()
+
+
+def test_a_gateway_of_an_older_version_without_update_information_does_not_break_the_window(app, tmp_path):
+    win = quiet_window(tmp_path)
+    try:
+        data = status_with(None)
+        del data["update"]
+        win._on_status(data)
+        assert win.update_bar.isHidden()
+    finally:
+        win.close()
+
+
+def test_installing_asks_first_and_then_tells_the_gateway(app, tmp_path, monkeypatch):
+    from gateway.ui import window as window_module
+    calls = []
+    monkeypatch.setattr(window_module, "read_control", lambda home: {"port": 1, "token": "t"})
+    monkeypatch.setattr(window_module, "request_update_install", lambda info: calls.append(info) or True)
+    win = quiet_window(tmp_path)
+    try:
+        win._on_status(status_with({"state": "ready", "version": "0.4.1", "notes": "", "error": ""}))
+        monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.No)
+        win.update_bar.btn_install.click()
+        assert calls == []  # declined
+        monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.Yes)
+        win.update_bar.btn_install.click()
+        assert pump(app, until=lambda: calls and not win._busy) and len(calls) == 1
+    finally:
+        win.close()
+
+
+def test_nothing_ready_when_installing_is_shown_as_a_message_not_a_crash(app, tmp_path, monkeypatch):
+    from gateway.ui import window as window_module
+    monkeypatch.setattr(window_module, "read_control", lambda home: {"port": 1, "token": "t"})
+    monkeypatch.setattr(window_module, "request_update_install", lambda info: False)
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.Yes)
+    win = quiet_window(tmp_path)
+    try:
+        win._on_status(status_with({"state": "ready", "version": "0.4.1", "notes": "", "error": ""}))
+        win.update_bar.btn_install.click()
+        assert pump(app, until=lambda: not win._busy and win.banner.text())
+        assert "kein Update" in win.banner.text()
+    finally:
+        win.close()
+
+
+@pytest.fixture
+def settings_dialog(app, monkeypatch):
+    """Makes SettingsDialogs on config files and deletes them again: dialogs that are left to the interpreter's exit
+    sometimes crash Qt's shutdown."""
+    from PySide6.QtCore import QEvent
+    from gateway.ui import settings as settings_module
+    monkeypatch.setattr(settings_module.devices, "list_devices", lambda: ([], []))
+    made = []
+
+    def make(folder, extra=None):
+        folder.mkdir(parents=True, exist_ok=True)
+        cfg = folder / "gateway.toml"
+        if not cfg.exists():
+            write_cfg(cfg)
+        if extra:
+            raw = tomlio.load_raw(cfg)
+            raw.update(extra)
+            tomlio.save(cfg, raw)
+        dlg = settings_module.SettingsDialog(cfg)
+        made.append(dlg)
+        return dlg, cfg
+
+    yield make
+    for dlg in made:
+        dlg.close()
+        dlg.deleteLater()
+    QApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+
+
+def test_the_maintenance_section_has_the_defaults_and_saving_them_writes_nothing(settings_dialog, tmp_path):
+    dlg, cfg = settings_dialog(tmp_path, {"updates": {"check": True}})
+    assert dlg.upd_check.isChecked() and not dlg.upd_auto.isChecked()
+    assert (dlg.upd_from.time().toString("HH:mm"), dlg.upd_to.time().toString("HH:mm")) == ("03:00", "05:00")
+    assert not dlg.upd_from.isEnabled()  # only meaningful with automatic installation
+    assert not dlg.updates_box.is_expanded()
+    dlg._save()
+    assert "updates" not in tomlio.load_raw(cfg)
+
+
+def test_changed_maintenance_settings_are_saved_and_open_the_section(settings_dialog, tmp_path):
+    from PySide6.QtCore import QTime
+    dlg, cfg = settings_dialog(tmp_path / "a")
+    dlg.upd_auto.setChecked(True)
+    assert dlg.upd_from.isEnabled()
+    dlg.upd_from.setTime(QTime(22, 0))
+    dlg.upd_to.setTime(QTime(2, 0))
+    dlg._save()
+    assert tomlio.load_raw(cfg)["updates"] == {"auto_install": True, "window_start": "22:00", "window_end": "02:00"}
+    dlg2, cfg2 = settings_dialog(tmp_path / "b")
+    dlg2.upd_check.setChecked(False)
+    dlg2._save()
+    assert tomlio.load_raw(cfg2)["updates"] == {"check": False}
+    reopened, _ = settings_dialog(tmp_path / "a")  # same folder: the saved file is read again
+    assert reopened.upd_auto.isChecked() and reopened.updates_box.is_expanded()
+
+
+def test_the_gateway_is_started_again_after_an_update_and_not_otherwise(app, tmp_path):
+    from gateway.ui import app as app_module
+    from gateway.updater import RESUME_MARKER
+
+    class Window:
+        started = 0
+
+        def start_gateway(self):
+            self.started += 1
+
+    w = Window()
+    assert app_module.resume_after_update(w, tmp_path) is False and w.started == 0
+    (tmp_path / RESUME_MARKER).write_text("update")
+    assert app_module.resume_after_update(w, tmp_path) is True and w.started == 1
+    assert app_module.resume_after_update(w, tmp_path) is False and w.started == 1

@@ -49,3 +49,5 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 
 [Run]
 Filename: "{app}\IntercomGateway.exe"; Description: "Intercom Gateway starten"; Flags: nowait postinstall skipifsilent
+; an update the gateway installed by itself runs silently: open the app again (it starts the gateway, see gateway/updater.py)
+Filename: "{app}\IntercomGateway.exe"; Flags: nowait; Check: WizardSilent

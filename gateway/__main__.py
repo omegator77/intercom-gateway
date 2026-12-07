@@ -19,6 +19,7 @@ from .control import ControlServer, fetch_status, find_running, request_stop
 from .http import create_client
 from .paths import state_dir
 from .session import LineWorker
+from .updater import UpdateService
 
 log = logging.getLogger("gateway")
 
@@ -109,11 +110,14 @@ async def cmd_run(cfg: Config, status_every: float, seconds: float | None = None
 
     started = time.time()
 
+    updater = UpdateService(cfg.updates, home, __version__)
+
     def full_status() -> dict:
         return {"pid": os.getpid(), "version": __version__, "started_at": started, "server": cfg.server.url,
-                "config": config_path, "lines": [w.status() for w in workers]}
+                "config": config_path, "lines": [w.status() for w in workers], "update": updater.state()}
 
-    control = ControlServer(home, full_status, lambda: [w.stop() for w in workers], config_path)
+    control = ControlServer(home, full_status, lambda: [w.stop() for w in workers], config_path,
+                            install_update=updater.install)
     try:
         await control.start()
     except OSError as e:  # the gateway still works without it, only the UI cannot see it
@@ -133,11 +137,16 @@ async def cmd_run(cfg: Config, status_every: float, seconds: float | None = None
                 log.info("[%s] %s in %.0f dBFS out %.0f dBFS %s%s", s["line"], s["state"], s["in_dbfs"], s["out_dbfs"],
                          s["audio"] or "", f"  last error: {s['last_error']}" if s["last_error"] else "")
 
+    def stop_all() -> None:  # the installer was started and will replace this program: leave
+        loop.call_soon_threadsafe(lambda: [w.stop() for w in workers])
+
     reporter = asyncio.ensure_future(report())
+    updates_task = asyncio.ensure_future(updater.run(stop_all))
     try:
         await asyncio.gather(*[w.run() for w in workers])
     finally:
         reporter.cancel()
+        updates_task.cancel()
         await control.close()
         await http.aclose()
     log.info("stopped")

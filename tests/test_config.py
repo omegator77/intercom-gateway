@@ -1,6 +1,8 @@
+from datetime import time
+
 import pytest
 
-from gateway.config import ConfigError, parse_config
+from gateway.config import ConfigError, UpdatesCfg, in_window, parse_config
 
 BASE = {
     "server": {"url": "https://example.test/"},
@@ -83,3 +85,29 @@ def test_env_password_wins_over_credential_store():
     data = {"server": {"url": "https://x.test"}, "audio": {"backend": "synthetic"},
             "line": [{"name": "A", "production_id": 1, "line_id": 1, "username": "gw", "password_env": "PW"}]}
     assert parse_config(data, {"PW": "from-env"}, lambda *_: "stored").lines[0].password == "from-env"
+
+
+# ---------------------------------------------------------------- [updates]
+
+def test_updates_default_to_searching_but_never_installing_by_themselves():
+    assert cfg().updates == UpdatesCfg(check=True, auto_install=False, window_start="03:00", window_end="05:00")
+
+
+def test_updates_values_are_read():
+    c = cfg(updates={"check": False, "auto_install": True, "window_start": "22:00", "window_end": "02:30"})
+    assert c.updates == UpdatesCfg(False, True, "22:00", "02:30")
+
+
+@pytest.mark.parametrize("key,value", [("window_start", "25:99"), ("window_start", "3:00"), ("window_end", "0500"),
+                                       ("window_end", 5), ("check", "yes"), ("auto_install", 1)])
+def test_bad_updates_values_name_the_field(key, value):
+    with pytest.raises(ConfigError, match=key):
+        cfg(updates={key: value})
+
+
+def test_the_install_window_may_cross_midnight_and_an_empty_window_never_opens():
+    assert in_window(time(3, 0), "03:00", "05:00") and not in_window(time(5, 0), "03:00", "05:00")
+    assert not in_window(time(2, 59), "03:00", "05:00")
+    assert in_window(time(23, 30), "22:00", "02:00") and in_window(time(1, 59), "22:00", "02:00")
+    assert not in_window(time(3, 0), "22:00", "02:00") and not in_window(time(12, 0), "22:00", "02:00")
+    assert not any(in_window(time(h, 0), "04:00", "04:00") for h in range(24))
